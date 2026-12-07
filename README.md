@@ -8,8 +8,26 @@ A system monitor in nodejs.
 [![npm download](https://img.shields.io/npm/dm/w-sysmonitor.svg)](https://npmjs.org/package/w-sysmonitor) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-sysmonitor.svg)](https://www.jsdelivr.com/package/npm/w-sysmonitor)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-sysmonitor/WSysmonitor.html).
+## 定位
+查詢主機CPU、記憶體、磁碟與網路介面等系統資訊
+
+## 何時用 / 不適用
+- 適用:伺服器健康檢查或管理頁面顯示 CPU、記憶體、磁碟與作業系統資訊(呼叫當下之快照)
+- 適用:大量作業前檢查磁碟剩餘空間
+- 適用:於沒有 `wmic` 之 Windows 查詢磁碟容量
+- 不適用:依程序名稱查詢個別程序,請用 `w-process-status`(僅 Windows)
+- 不適用:排程任務之狀態紀錄、逾時判定與告警,請用 `w-sysstate`
+- 不適用:常駐監控、歷史趨勢或網路流量統計
+
+## API 一覽
+<!-- wpt:api:start -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WSysmonitor | [opt], [opt.timeCpuUsage], [opt.timeoutDisk], [opt.timeoutDiskDrive] | 系統資訊監控 |
+| getDisksInfo | [opt], [opt.timeout], [opt.timeoutDrive], [opt.platform], [opt.statfs], [opt.execFile] | 取得各磁碟容量資訊，Windows以fs.statfs逐一查詢A:至Z:磁碟代號(需Node.js>=18.15.0)，其他平台以df -kP取得，皆不依賴wmic |
+
+<!-- wpt:api:end -->
 
 ## Installation
 
@@ -120,3 +138,19 @@ wsm()
         console.log(err)
     })
 ```
+
+## 用法
+Windows 查詢磁碟容量須 Node.js 18.15 以上。
+
+```alias
+import wsm from 'w-sysmonitor'
+
+let r = await wsm()
+console.log('cpu', r.cpuUsedPercentage, '% /', r.cpuCount, 'cores')
+console.log('mem', r.memUsedPercentage, '% of', r.memTotal.toFixed(1), 'GB')
+console.log('disk', (r.disksInfo || []).map((v) => `${v.name} ${v.usedPercentage.toFixed(1)}%`))
+// => 各項數值隨主機而異
+```
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-sysmonitor/WSysmonitor.html).

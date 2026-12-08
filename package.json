@@ -1,6 +1,6 @@
 {
   "name": "w-sysmonitor",
-  "version": "1.0.33",
+  "version": "1.0.34",
   "description": "查詢主機CPU、記憶體、磁碟與網路介面等系統資訊",
   "main": "dist/w-sysmonitor.umd.js",
   "dependencies": {
@@ -8,7 +8,7 @@
     "node-os-utils": "^1.3.7"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.39"
+    "w-package-tools": "^1.1.40"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",

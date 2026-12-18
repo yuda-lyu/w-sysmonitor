@@ -1,5 +1,5 @@
 /*!
- * get-disks-info v1.0.34
+ * get-disks-info v1.0.35
  * (c) 2018-2021 yuda-lyu(semisphere)
  * Released under the MIT License.
  */

@@ -1,5 +1,5 @@
 /*!
- * w-sysmonitor v1.0.36
+ * w-sysmonitor v1.0.37
  * (c) 2018-2021 yuda-lyu(semisphere)
  * Released under the MIT License.
  */

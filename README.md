@@ -24,8 +24,8 @@ A system monitor in nodejs.
 
 | 名稱 | 參數 | 說明 |
 | --- | --- | --- |
-| WSysmonitor | [opt], [opt.timeCpuUsage], [opt.timeoutDisk], [opt.timeoutDiskDrive] | 系統資訊監控 |
-| getDisksInfo | [opt], [opt.timeout], [opt.timeoutDrive], [opt.platform], [opt.statfs], [opt.execFile] | 取得各磁碟容量資訊，Windows以fs.statfs逐一查詢A:至Z:磁碟代號(需Node.js>=18.15.0)，其他平台以df -kP取得，皆不依賴wmic |
+| WSysmonitor | [opt], [opt.timeCpuUsage], [opt.timeoutDisk], [opt.timeoutDiskDrive], [opt.debug], [opt.funLog] | 系統資訊監控 |
+| getDisksInfo | [opt], [opt.timeout], [opt.timeoutDrive], [opt.platform], [opt.statfs], [opt.execFile], [opt.debug], [opt.funLog] | 取得各磁碟容量資訊，Windows以fs.statfs逐一查詢A:至Z:磁碟代號(需Node.js>=18.15.0)，其他平台以df -kP取得，皆不依賴wmic |
 
 <!-- wpt:api:end -->
 
@@ -151,6 +151,52 @@ console.log('mem', r.memUsedPercentage, '% of', r.memTotal.toFixed(1), 'GB')
 console.log('disk', (r.disksInfo || []).map((v) => `${v.name} ${v.usedPercentage.toFixed(1)}%`))
 // => 各項數值隨主機而異
 ```
+
+### 選項
+
+| 選項 | 預設 | 說明 |
+| --- | --- | --- |
+| `timeCpuUsage` | 200 | CPU 使用率之取樣時間(毫秒),呼叫至少等待此時間 |
+| `timeoutDisk` | 10000 | 非 Windows 平台執行 `df` 之逾時(毫秒) |
+| `timeoutDiskDrive` | 3000 | Windows 查詢單一磁碟代號之逾時(毫秒),逾時之磁碟略過 |
+| `debug` | `false` | 須恰為 `true` 才生效:選項值不合而改用預設時輸出警告,同一選項每個行程只警告一次 |
+| `funLog` | `console.warn` | 接收警告之函數,格式為 `(msg) => {}` |
+
+- 三個毫秒選項須為 1 至 2147483647 之整數,數字字串亦可;其他值(含超過上限者)改用預設,不報錯.
+- `opt` 須為一般物件,只讀其自有屬性;於呼叫當下讀畢,其後改動 `opt` 不影響該次呼叫.
+
+### 磁碟欄位
+`disksInfo` 逐掛載點列出(Windows 為磁碟代號),`diskCount` 為其列數.`diskTotal`、`diskFree`、`diskUsed`、`diskUsedPercentage` 以實體為單位加總:
+
+- 同一裝置(`/dev/…`)掛載多處或 bind mount 者只計一次.
+- macOS 同一 APFS 容器之各卷宗(碟號、總量、可用量皆相同)只計一次,已用量以總量減可用量計.
+- 其他來源(`tmpfs`、`overlay`、網路磁碟、ZFS 等)與 Windows 各磁碟代號無從判定是否為同一實體,逐列計入.
+
+須以其他方式加總者,自行由 `disksInfo` 計算.查詢失敗時 `disksInfo` 為空字串,各加總為 0.
+
+## 已知限制
+- Windows 以 `subst` 或網路磁碟對應,使同一磁碟出現於多個代號者,加總重複計入.
+- 非 `/dev/` 之來源(如 NFS、`overlay`、ZFS 同一儲存池之各資料集)掛載多處者,加總重複計入.
+- 同一裝置以不同名稱掛載者視為不同裝置;同一裝置各列之容量不同(如目錄配額)者,以總量最大之列計.
+- macOS 同容器之卷宗於查詢當下所列之可用量不同者,分別計入.
+- 掛載點名稱含換行者只取得換行前之部分,結尾之 CR 會略去.
+- 裝置名與掛載點以 UTF-8 解讀,非 UTF-8 之位元組顯示為 `U+FFFD`.
+
+## Breaking changes
+
+### 晚於 1.0.38
+
+| 改前 | 改後 | 使用端須做之事 |
+| --- | --- | --- |
+| `diskTotal`、`diskFree`、`diskUsed`、`diskUsedPercentage` 為 `disksInfo` 逐列之和,同一裝置掛載多處或同一 APFS 容器之卷宗重複計入 | 同一實體只計一次(見〈磁碟欄位〉);`disksInfo` 與 `diskCount` 不變 | 依使用率設定告警者重新核對門檻;要原本之值者自行加總 `disksInfo` |
+| `timeoutDisk`、`timeoutDiskDrive` 超過 2147483647 者以 2147483647 計 | 改用預設(10000、3000) | 給 1 至 2147483647 之整數 |
+| `timeoutDisk`、`timeoutDiskDrive` 非整數者四捨五入,`true`、單一元素之陣列、十六進位字串、BigInt 轉為數值採用(`true` 為 1 毫秒);Symbol 使磁碟查詢失敗 | 改用預設 | 給整數或十進位之數字字串 |
+| `timeCpuUsage` 為數字字串者改用預設 200 | 採用該值 | 原本給了字串者,取樣時間會改變 |
+| `timeCpuUsage` 為 0 或 `NaN` 者取樣 1000 毫秒,為負數、`Infinity`、非整數或超過 2147483647 者直接交給計時器 | 改用預設 200 | 要取樣 1 秒者明給 `1000` |
+| `opt` 可為類別實例,或由原型繼承選項 | 只接受一般物件之自有屬性,否則視為未給 | 改以一般物件給,如 `{ ...opt }` |
+| `src/getDisksInfo.mjs` 之 `platform` 非字串者執行 `df`,`statfs` 非函數者以 Node.js 版本不足拒絕 | 視為未給而用預設;`statfs` 給 `null` 仍為不可用 | 給字串與函數 |
+| `src/getDiskIo.mjs`(未由主入口匯出)沒有時限 | 10 秒未完成即結束子行程,以 `PowerShell timeout` 拒絕 | 要更久者給 `{ timeout: 毫秒 }` |
+| 相依套件不含 `wsemi` | 新增 `wsemi`,其 `engines` 為 Node.js 24 以上 | 較舊之 Node.js 安裝時 npm 會警告;設 `engine-strict` 者無法安裝 |
 
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-sysmonitor/WSysmonitor.html).

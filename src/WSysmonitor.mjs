@@ -3,14 +3,63 @@ import os from 'node:os'
 // import process from 'node:process'
 import osu from 'node-os-utils'
 import get from 'lodash-es/get.js'
-import isNumber from 'lodash-es/isNumber.js'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import getDisksInfo from './getDisksInfo.mjs'
 
 
 let cv = 1024 * 1024 * 1024 //byte -> g
 
 
+//毫秒類選項之有效範圍與說明: 大於0之整數, 上限為Node計時器之2147483647ms(超過會被改為1ms而立即觸發)
+let msSpec = { use: 'timer', min: 1 }
+let msDesc = 'an integer from 1 to 2147483647'
+
+
+//macOS之卷宗裝置名: '/dev/disk3s1', 開機快照'/dev/disk3s1s1', 本機快照'<快照名>@/dev/disk3s1'; 擷取者為碟號, 各APFS容器有各自之碟號
+let regMacVolume = /(?:^|@)\/dev\/disk(\d+)s\d/
+
+
 let lastDiskErrMsg = '' //磁碟資訊上次記錄之錯誤訊息, 同一錯誤持續發生時只記錄一次, 避免輪詢時洗版; 程序內共用不分呼叫設定, 任一次查詢成功即重置
+
+
+//getDiskKey, 取得一列磁碟所屬實體之鍵, 供加總時去重; 回傳空字串代表無從判定是否為同一實體, 該列照計
+function getDiskKey(v) {
+    let m = v.display.match(regMacVolume)
+    if (m) {
+        return `apfs:${m[1]}:${v.total}:${v.free}` //同容器之卷宗共用空間, df所列總量與可用量皆為整個容器者; 同碟號而容量不同者為各自獨立之分割區
+    }
+    if (v.display.startsWith('/dev/') && v.display !== '/dev/fuse') { //'/dev/fuse'為未命名之FUSE掛載共用之來源名, 非同一磁碟
+        return v.display
+    }
+    return ''
+}
+
+
+//sumDisks, 加總各磁碟之total、free、used: 同一實體(重複掛載、bind mount、同一APFS容器之卷宗)只計一次
+function sumDisks(disks) {
+    let gs = new Map()
+    disks.forEach((v, k) => {
+        let key = getDiskKey(v) || `${k}` //無從判定者以列號為鍵, 各自成組
+        let g = gs.get(key)
+        if (!g || v.total > g.total) {
+            gs.set(key, { total: v.total, free: v.free, used: v.used }) //同一裝置各列容量不同(如目錄配額)時取總量最大者, 不受列序影響
+        }
+        else if (key.startsWith('apfs:')) {
+            g.used = g.total - g.free //各卷宗之used只含該卷宗, 容器之已用量為總量減可用量
+        }
+        else if (v.total === g.total) {
+            g.free = Math.min(g.free, v.free) //總量相同而用量不同(查詢期間有寫入), 取較保守之值, 不受列序影響
+            g.used = Math.max(g.used, v.used)
+        }
+    })
+    let r = { total: 0, free: 0, used: 0 }
+    for (let g of gs.values()) {
+        r.total += g.total
+        r.free += g.free
+        r.used += g.used
+    }
+    return r
+}
 
 
 /**
@@ -18,13 +67,16 @@ let lastDiskErrMsg = '' //磁碟資訊上次記錄之錯誤訊息, 同一錯誤�
  *
  * 磁碟資訊於Windows以fs.statfs取得(需Node.js>=18.15.0)，其他平台以df -kP取得，皆不依賴wmic，細節與限制見getDisksInfo。
  * disksInfo各磁碟之display於Windows為空字串，其他平台為檔案系統名稱；total、free、used單位為GB(1024^3 byte)。
+ * disksInfo逐掛載點列出，diskCount為其列數；diskTotal、diskFree、diskUsed、diskUsedPercentage以實體為單位加總，同一裝置(/dev/…)重複掛載或bind mount者只計一次(各列容量不同時取總量最大者)，macOS同一APFS容器之各卷宗(碟號、總量、可用量皆相同)只計一次且已用量以總量減可用量計；來源非裝置路徑者(如tmpfs、overlay、網路磁碟、ZFS)與Windows各磁碟代號無從判定是否為同一實體，逐列計入。
  * 磁碟查詢逾時預設為Windows每個磁碟代號3秒、其他平台df 10秒，可由opt.timeoutDiskDrive、opt.timeoutDisk調整；查詢失敗時disksInfo為''且磁碟數值皆為0，同一錯誤持續發生時只記錄一次(依程序內上次記錄之訊息判斷，不分呼叫設定，任一次查詢成功即重置)。
  *
  * @class
  * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {Integer} [opt.timeCpuUsage=200] 輸入偵測CPU使用率時取樣時間數字，單位ms，預設200
- * @param {Integer} [opt.timeoutDisk=10000] 輸入非Windows平台執行df取得磁碟資訊之逾時時間數字，單位ms，Windows不適用，未給、非數值、非有限數(如'abc'、NaN、Infinity)或非正數時用預設，超過上限2147483647時以上限計，預設10000
- * @param {Integer} [opt.timeoutDiskDrive=3000] 輸入Windows平台查詢單一磁碟代號之逾時時間數字，單位ms，逾時之磁碟略過，其他平台不適用，未給、非數值、非有限數(如'abc'、NaN、Infinity)或非正數時用預設，超過上限2147483647時以上限計，預設3000
+ * @param {Integer} [opt.timeCpuUsage=200] 輸入偵測CPU使用率時取樣時間數字，單位ms，須為1至2147483647之整數(數字字串亦可)，非預期之輸入(含超過上限者)視為未給而用預設，預設200
+ * @param {Integer} [opt.timeoutDisk=10000] 輸入非Windows平台執行df取得磁碟資訊之逾時時間數字，單位ms，Windows不適用，須為1至2147483647之整數(數字字串亦可)，非預期之輸入(含超過上限者)視為未給而用預設，預設10000
+ * @param {Integer} [opt.timeoutDiskDrive=3000] 輸入Windows平台查詢單一磁碟代號之逾時時間數字，單位ms，逾時之磁碟略過，其他平台不適用，須為1至2147483647之整數(數字字串亦可)，非預期之輸入(含超過上限者)視為未給而用預設，預設3000
+ * @param {Boolean} [opt.debug=false] 輸入是否於opt出現非預期之輸入時輸出警告布林值，須恰為true才生效，同一鍵每個行程只警告一次，預設false
+ * @param {Function} [opt.funLog=null] 輸入警告輸出函數，格式為(msg, { fn, reason, key })=>{}，未給或非函數則用console.warn，預設null
  * @returns {Object} 回傳系統資訊物件
  * @example
  *
@@ -130,11 +182,13 @@ let lastDiskErrMsg = '' //磁碟資訊上次記錄之錯誤訊息, 同一錯誤�
  */
 async function WSysmonitor(opt = {}) {
 
-    //timeCpuUsage
-    let timeCpuUsage = get(opt, 'timeCpuUsage')
-    if (!isNumber(timeCpuUsage)) {
-        timeCpuUsage = 200
-    }
+    //rd, 於第一個await之前讀畢全部鍵, 呼叫後改動opt不影響本次呼叫
+    let rd = getOptReader('w-sysmonitor WSysmonitor', opt, { keys: ['timeCpuUsage', 'timeoutDisk', 'timeoutDiskDrive'] })
+
+    //timeCpuUsage, timeoutDisk, timeoutDiskDrive
+    let timeCpuUsage = rd.int('timeCpuUsage', 200, msSpec, msDesc)
+    let timeoutDisk = rd.int('timeoutDisk', 10000, msSpec, msDesc)
+    let timeoutDiskDrive = rd.int('timeoutDiskDrive', 3000, msSpec, msDesc)
 
     // let cpuUsage = process.cpuUsage()
 
@@ -201,9 +255,9 @@ async function WSysmonitor(opt = {}) {
     let diskFree = 0
     let diskUsed = 0
     let diskUsedPercentage = 0
-    await getDisksInfo({ //Windows用fs.statfs, 其他平台用df, 不依賴wmic; 逾時值之驗證與預設由getDisksInfo處理
-        timeout: get(opt, 'timeoutDisk'),
-        timeoutDrive: get(opt, 'timeoutDiskDrive'),
+    await getDisksInfo({ //Windows用fs.statfs, 其他平台用df, 不依賴wmic
+        timeout: timeoutDisk,
+        timeoutDrive: timeoutDiskDrive,
     })
         .then((r) => {
             lastDiskErrMsg = ''
@@ -216,7 +270,7 @@ async function WSysmonitor(opt = {}) {
             //   free: 34902945792,
             //   used: 170033889280
             // }
-                let vv = {
+                return {
                     name: v.name,
                     display: v.display,
                     total: v.total / cv, //g
@@ -224,12 +278,12 @@ async function WSysmonitor(opt = {}) {
                     used: v.used / cv, //g
                     usedPercentage: v.total > 0 ? v.used / v.total * 100 : 0,
                 }
-                diskTotal += vv.total
-                diskFree += vv.free
-                diskUsed += vv.used
-                return vv
             })
             diskCount = disksInfo.length
+            let s = sumDisks(disksInfo)
+            diskTotal = s.total
+            diskFree = s.free
+            diskUsed = s.used
             diskUsedPercentage = diskTotal > 0 ? diskUsed / diskTotal * 100 : 0
         })
         .catch((err) => {

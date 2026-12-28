@@ -163,14 +163,14 @@ describe('WSysmonitor: 磁碟查詢之失敗、無磁碟與逾時設定', functi
         }
     })
 
-    it('df逾時(timeoutDisk)原樣轉交, 未給或非正數時為10000, 超過上限時為2147483647', async function() {
+    it('df逾時(timeoutDisk)原樣轉交, 未給、非正數或超過上限時為10000', async function() {
         setPlatform('linux')
         await run('ok', { timeoutDisk: 4321 })
         await run('ok')
         await run('ok', { timeoutDisk: -1 })
         await run('ok', { timeoutDisk: 2 ** 31 })
         await run('ok', { timeoutDiskDrive: 4321 }) //不適用之選項不影響df
-        assert.strict.deepEqual(dfTimeouts, [4321, 10000, 10000, 2147483647, 10000])
+        assert.strict.deepEqual(dfTimeouts, [4321, 10000, 10000, 10000, 10000])
     })
 
     it('Windows每個磁碟代號之逾時(timeoutDiskDrive)未給時為3000', async function() {

@@ -23,9 +23,6 @@ describe('WSysmonitor', function() {
         let d = await wsm()
         assert.ok(Array.isArray(d.disksInfo), `disksInfo=${JSON.stringify(d.disksInfo)}`)
         assert.ok(d.disksInfo.length >= 1)
-        let total = 0
-        let free = 0
-        let used = 0
         for (let v of d.disksInfo) {
             assert.strict.deepEqual(_.keys(v), ['name', 'display', 'total', 'free', 'used', 'usedPercentage'])
             assert.strict.equal(typeof v.name, 'string')
@@ -36,16 +33,18 @@ describe('WSysmonitor', function() {
             assert.ok(v.total > 0)
             assert.ok(v.free <= v.total && v.used <= v.total)
             assert.ok(Math.abs(v.usedPercentage - v.used / v.total * 100) < 1e-9)
-            total += v.total
-            free += v.free
-            used += v.used
         }
         assert.strict.equal(d.diskCount, d.disksInfo.length)
-        assert.ok(Math.abs(d.diskTotal - total) < 1e-6)
-        assert.ok(Math.abs(d.diskFree - free) < 1e-6)
-        assert.ok(Math.abs(d.diskUsed - used) < 1e-6)
-        assert.ok(Number.isFinite(d.diskUsedPercentage))
-        assert.ok(Math.abs(d.diskUsedPercentage - used / total * 100) < 1e-9)
+        for (let [k, ka] of [['total', 'diskTotal'], ['free', 'diskFree'], ['used', 'diskUsed']]) {
+            let sum = _.sumBy(d.disksInfo, k)
+            if (process.platform === 'win32') {
+                assert.ok(Math.abs(d[ka] - sum) < 1e-6, ka)
+            }
+            else {
+                assert.ok(d[ka] <= sum + 1e-6 && d[ka] >= _.max(_.map(d.disksInfo, k)) - 1e-6, ka) //同一實體只計一次, 其去重規則由unit-WSysmonitor-diskTotal驗證
+            }
+        }
+        assert.ok(Math.abs(d.diskUsedPercentage - d.diskUsed / d.diskTotal * 100) < 1e-9)
     })
 
     it('Windows: 不依賴wmic, 各固定磁碟皆列出且總量與Win32_LogicalDisk一致', async function() {

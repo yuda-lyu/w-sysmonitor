@@ -1,4 +1,5 @@
 import assert from 'assert'
+import fs from 'fs'
 import getDisksInfo from '../src/getDisksInfo.mjs'
 
 
@@ -139,7 +140,7 @@ describe('getDisksInfo', function() {
                     'Filesystem                       1024-blocks      Used Available Capacity Mounted on',
                     'C:/Program Files/Git               200133628 166051972  34081656      83% /',
                     'C:/Program Files/Git/usr/bin               -         -         -        - /bin',
-                    'C:/Users/semi/AppData/Local/Temp           -         -         -        - /tmp',
+                    'C:/Program Files/Git/tmp                   -         -         -        - /tmp', //來源路徑已去識別
                     'C:                                         -         -         -        - /c',
                     'D:                                         -         -         -        - /d',
                 ),
@@ -413,7 +414,7 @@ describe('getDisksInfo', function() {
             assert.strict.deepEqual(timeouts, [50, 1000])
         })
 
-        it('子程序參數: df -kP、移除POSIXLY_CORRECT、逾時以SIGKILL中止、timeout為整數', async function() {
+        it('子程序參數: df -kP、移除POSIXLY_CORRECT、逾時以SIGKILL中止', async function() {
             let bk = process.env.POSIXLY_CORRECT
             process.env.POSIXLY_CORRECT = '1'
             try {
@@ -423,14 +424,14 @@ describe('getDisksInfo', function() {
                         'C:/Program Files/Git   200133628 166051432  34082196      83% /',
                     ),
                 })
-                await getDisksInfo({ platform: 'linux', execFile, timeout: 1234.5 })
+                await getDisksInfo({ platform: 'linux', execFile, timeout: 1234 })
                 let c = execFile.calls[0]
                 assert.strict.equal(c.cmd, 'df')
                 assert.strict.deepEqual(c.args, ['-kP'])
                 assert.strict.equal('POSIXLY_CORRECT' in c.options.env, false)
                 assert.strict.equal(process.env.POSIXLY_CORRECT, '1') //僅子程序之環境移除, 不動宿主程序環境
                 assert.strict.equal(c.options.killSignal, 'SIGKILL')
-                assert.strict.equal(c.options.timeout, 1235)
+                assert.strict.equal(c.options.timeout, 1234)
             }
             finally {
                 if (bk === undefined) {
@@ -542,21 +543,15 @@ describe('getDisksInfo', function() {
             }
         })
 
-        it('未給timeout或給非正數、非數值時df逾時為10000, 超過上限時以2147483647計', async function() {
+        it('未給timeout或給非正數、非整數、非數值、超過上限者時df逾時為10000', async function() {
             let stdout = lines(
                 'Filesystem           1024-blocks      Used Available Capacity Mounted on',
                 'C:/Program Files/Git   200133628 166051432  34082196      83% /',
             )
-            for (let timeout of [undefined, 0, -5, 'abc', NaN, Infinity]) {
+            for (let timeout of [undefined, 0, -5, 1234.5, 'abc', NaN, Infinity, 2 ** 31, Number.MAX_SAFE_INTEGER]) {
                 let execFile = createExecFile({ stdout })
                 await getDisksInfo({ platform: 'linux', execFile, timeout })
                 assert.strict.equal(execFile.calls[0].options.timeout, 10000, `timeout=${timeout}`)
-            }
-            for (let timeout of [2 ** 31, Number.MAX_SAFE_INTEGER]) {
-                let execFile = createExecFile({ stdout })
-                let r = await getDisksInfo({ platform: 'linux', execFile, timeout })
-                assert.strict.equal(execFile.calls[0].options.timeout, 2147483647, `timeout=${timeout}`)
-                assert.strict.deepEqual(r.map((v) => v.name), ['/'])
             }
         })
 
@@ -735,13 +730,36 @@ describe('getDisksInfo', function() {
             assert.strict.equal(statfs.calls.filter((p) => p === 'E:\\').length, 2)
         })
 
-        it('明確給statfs為undefined時同未給, 使用預設fs.promises.statfs', async function() {
-            let r1 = await getDisksInfo({ platform: 'win32', statfs: undefined })
-            let r2 = await getDisksInfo({ platform: 'win32' })
-            assert.strict.deepEqual(r1.map((v) => v.name), r2.map((v) => v.name))
+        it('未給statfs或給undefined時呼叫Node內建之fs.promises.statfs', async function() {
+            let real = fs.promises.statfs
+            try {
+                for (let opt of [{ platform: 'win32' }, { platform: 'win32', statfs: undefined }]) {
+                    let statfs = createStatfs({ 'C:\\': statC })
+                    fs.promises.statfs = statfs
+                    let r = await getDisksInfo(opt)
+                    assert.strict.equal(statfs.calls.length, 26)
+                    assert.strict.deepEqual(r.map((v) => [v.name, v.total]), [['C:', 204936835072]])
+                }
+            }
+            finally {
+                fs.promises.statfs = real
+            }
         })
 
-        it('未給timeoutDrive時預設3000, 超過上限時以上限計且不發出TimeoutOverflowWarning', async function() {
+        it('未給statfs時各代號之總量與直接呼叫fs.promises.statfs所得相同', async function() {
+            if (process.platform !== 'win32') {
+                console.log(`        略過: ${process.platform}沒有磁碟代號, 無從以內建之fs.promises.statfs查得A:\\至Z:\\`)
+                this.skip()
+            }
+            let r = await getDisksInfo()
+            assert.ok(r.length >= 1)
+            for (let v of r) {
+                let s = await fs.promises.statfs(`${v.name}\\`)
+                assert.strict.equal(v.total, s.blocks * s.bsize, v.name)
+            }
+        })
+
+        it('未給timeoutDrive時預設3000, 超過上限時用預設且不發出TimeoutOverflowWarning', async function() {
             let warnings = []
             let onWarning = (w) => {
                 warnings.push(w.name)

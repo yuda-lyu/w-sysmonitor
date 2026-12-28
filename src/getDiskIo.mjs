@@ -1,20 +1,30 @@
 import { execFile } from 'child_process'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 
 
-function runPowerShell(psScript) {
+function runPowerShell(psScript, timeout) {
     return new Promise((resolve, reject) => {
+        let t = null
         execFile(
             'powershell.exe',
             ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
-            { windowsHide: true, maxBuffer: 10 * 1024 * 1024 },
+            { windowsHide: true, maxBuffer: 10 * 1024 * 1024, timeout, killSignal: 'SIGKILL' }, // 逾時由 execFile 結束子行程
             (err, stdout, stderr) => {
+                clearTimeout(t)
                 // powershell 有時 stderr 會有雜訊，先保留給上層判斷
                 if (err) {
+                    if (err.killed) {
+                        return reject(new Error('PowerShell timeout'))
+                    }
                     return reject(new Error((stderr && String(stderr).trim()) || err.message))
                 }
                 resolve({ stdout, stderr })
             }
         )
+        // 子行程結束不了時 execFile 不回呼，故另計時拒絕，不使呼叫端一直等待
+        t = setTimeout(() => {
+            reject(new Error('PowerShell timeout'))
+        }, timeout)
     })
 }
 
@@ -22,7 +32,13 @@ function bpsToMBps(bps) {
     return Math.round((Number(bps || 0) / 1024 / 1024) * 100) / 100
 }
 
-async function getDiskIo() {
+// 取得各磁碟之讀寫速率(僅 Windows)，經 PowerShell 之 Get-Counter 取樣約 1 秒
+// opt.timeout: 執行 PowerShell 之逾時毫秒，須為 1 至 2147483647 之整數(數字字串亦可)，非預期之輸入視為未給，預設 10000；逾時即結束子行程並以 'PowerShell timeout' 拒絕
+// opt.debug 為 true 時，非預期之輸入另以 opt.funLog(未給則 console.warn)提示
+async function getDiskIo(opt = {}) {
+
+    let rd = getOptReader('w-sysmonitor getDiskIo', opt, { keys: ['timeout'] })
+    let timeout = rd.int('timeout', 10000, { use: 'timer', min: 1 }, 'an integer from 1 to 2147483647')
 
     let ps = `
     $ProgressPreference = 'SilentlyContinue'
@@ -82,7 +98,7 @@ async function getDiskIo() {
     }
   `
 
-    let { stdout, stderr } = await runPowerShell(ps)
+    let { stdout, stderr } = await runPowerShell(ps, timeout)
 
     let out = String(stdout || '').trim()
 

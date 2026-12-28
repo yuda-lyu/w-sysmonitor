@@ -2,7 +2,13 @@ import fs from 'fs'
 import { execFile } from 'child_process'
 import get from 'lodash-es/get.js'
 import isFunction from 'lodash-es/isFunction.js'
+import isestr from 'wsemi/src/isestr.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 
+
+//毫秒類選項之有效範圍與說明: 大於0之整數(execFile之timeout須為整數), 上限為Node計時器之2147483647ms(超過會被改為1ms而立即逾時)
+let msSpec = { use: 'timer', min: 1 }
+let msDesc = 'an integer from 1 to 2147483647'
 
 let letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
 
@@ -32,15 +38,6 @@ let dfStuckGrace = 1000
 function toNumber(v) {
     let n = Number(v) //statfs可能回傳number或bigint
     return Number.isFinite(n) ? n : 0
-}
-
-
-function toTimeout(v, def) {
-    let n = Number(v)
-    if (!Number.isFinite(n) || n <= 0) {
-        return def
-    }
-    return Math.min(2147483647, Math.max(1, Math.round(n))) //execFile之timeout須為整數; Node計時器上限2147483647ms, 超過會被改為1ms而立即逾時
 }
 
 
@@ -262,11 +259,13 @@ async function getDisksByDf(execFileFn, timeout) {
  * 3. 非Windows平台之df僅於正常結束(含部分掛載點無法讀取之非0離開碼)時採用其輸出，被逾時中止或輸出超過10MB時視為失敗。
  *
  * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {Integer} [opt.timeout=10000] 輸入非Windows平台執行df之逾時時間數字，單位ms，未給、非數值、非有限數(如'abc'、NaN、Infinity)或非正數時用預設，超過上限2147483647時以上限計，預設10000
- * @param {Integer} [opt.timeoutDrive=3000] 輸入Windows平台查詢單一磁碟之逾時時間數字，單位ms，逾時之磁碟略過，未給、非數值、非有限數(如'abc'、NaN、Infinity)或非正數時用預設，超過上限2147483647時以上限計，預設3000
- * @param {String} [opt.platform=process.platform] 輸入平台字串，供測試注入，預設process.platform
- * @param {Function} [opt.statfs=fs.promises.statfs] 輸入查詢磁碟之函數，供測試注入，未給或給undefined時用預設，給null視為不可用，預設fs.promises.statfs
- * @param {Function} [opt.execFile=child_process.execFile] 輸入執行外部程式之函數，供測試注入，預設child_process.execFile
+ * @param {Integer} [opt.timeout=10000] 輸入非Windows平台執行df之逾時時間數字，單位ms，Windows不適用，須為1至2147483647之整數(數字字串亦可)，非預期之輸入(含超過上限者)視為未給而用預設，預設10000
+ * @param {Integer} [opt.timeoutDrive=3000] 輸入Windows平台查詢單一磁碟之逾時時間數字，單位ms，逾時之磁碟略過，其他平台不適用，須為1至2147483647之整數(數字字串亦可)，非預期之輸入(含超過上限者)視為未給而用預設，預設3000
+ * @param {String} [opt.platform=process.platform] 輸入平台字串，供測試注入，非字串或空字串視為未給，預設process.platform
+ * @param {Function} [opt.statfs=fs.promises.statfs] 輸入查詢磁碟之函數，供測試注入，只用於Windows(platform為'win32')，其他平台不使用，故測試須連同opt.platform一起給，給null視為不可用，其餘非函數者視為未給，預設fs.promises.statfs
+ * @param {Function} [opt.execFile=child_process.execFile] 輸入執行外部程式之函數，供測試注入，只用於非Windows平台，Windows不使用，故測試須連同opt.platform一起給，非函數視為未給，預設child_process.execFile
+ * @param {Boolean} [opt.debug=false] 輸入是否於opt出現非預期之輸入時輸出警告布林值，須恰為true才生效，同一鍵每個行程只警告一次，預設false
+ * @param {Function} [opt.funLog=null] 輸入警告輸出函數，格式為(msg, { fn, reason, key })=>{}，未給或非函數則用console.warn，預設null
  * @returns {Promise} 回傳Promise，resolve回傳磁碟資訊物件陣列，各物件含name(Windows為磁碟代號如'C:'，其他平台為掛載點)、display(Windows為空字串，其他平台為df之檔案系統名稱)、total、free、used(單位皆為byte)，reject回傳錯誤訊息
  * @example
  *
@@ -287,29 +286,28 @@ async function getDisksByDf(execFileFn, timeout) {
  */
 async function getDisksInfo(opt = {}) {
 
+    //rd
+    let rd = getOptReader('w-sysmonitor getDisksInfo', opt, { keys: ['platform', 'timeout', 'timeoutDrive', 'statfs', 'execFile'] })
+
     //platform
-    let platform = get(opt, 'platform')
-    if (!platform) {
-        platform = process.platform
-    }
+    let platform = rd('platform', process.platform, isestr, 'a non-empty string', 'process.platform')
 
     //timeout, timeoutDrive
-    let timeout = toTimeout(get(opt, 'timeout'), 10000)
-    let timeoutDrive = toTimeout(get(opt, 'timeoutDrive'), 3000)
+    let timeout = rd.int('timeout', 10000, msSpec, msDesc)
+    let timeoutDrive = rd.int('timeoutDrive', 3000, msSpec, msDesc)
 
-    //win32
-    if (platform === 'win32') {
-        let statfs = get(opt, 'statfs')
-        if (statfs === undefined) {
-            statfs = get(fs, 'promises.statfs') //未給或給undefined皆用預設, 測試以null模擬不可用
-        }
-        return getDisksByStatfs(statfs, timeoutDrive)
+    //statfs, 給null者保留為null以模擬不可用
+    let statfs = null
+    if (rd.read('statfs') !== null) {
+        statfs = rd('statfs', get(fs, 'promises.statfs'), isFunction, 'a function', 'fs.promises.statfs')
     }
 
     //execFileFn
-    let execFileFn = get(opt, 'execFile')
-    if (!isFunction(execFileFn)) {
-        execFileFn = execFile
+    let execFileFn = rd('execFile', execFile, isFunction, 'a function', 'child_process.execFile')
+
+    //win32
+    if (platform === 'win32') {
+        return getDisksByStatfs(statfs, timeoutDrive)
     }
 
     return getDisksByDf(execFileFn, timeout)

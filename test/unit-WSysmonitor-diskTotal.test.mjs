@@ -117,6 +117,28 @@ describe('WSysmonitor: 磁碟加總以實體為單位', function() {
         check(r, 6, 11000, 7100, 3750)
     })
 
+    it('[合成] 只收卷宗之裝置名: 編號之後另有文字、多於兩段編號、@之前無快照名者不屬該容器, 各自計入', async function() {
+        let r = await run('darwin', [
+            '/dev/disk4s1          1000     100       900      10%    /Volumes/a',
+            '/dev/disk4s12s34      1000     300       900      30%    /Volumes/b',
+            'snap@2@/dev/disk4s2   1000     200       900      20%    /Volumes/c',
+            '/dev/disk4s1_bak      1000      70       900       7%    /Volumes/d',
+            '/dev/disk4s1s2s3      1000      60       900       6%    /Volumes/e',
+            '@/dev/disk4s1         1000      50       900       5%    /Volumes/f',
+            '/mnt/dev/disk4s1      1000      40       900       4%    /Volumes/g',
+        ])
+        //前3列為同一容器(已用量為總量減可用量), 其餘4列照df
+        check(r, 7, 5000, 4500, 100 + 70 + 60 + 50 + 40)
+    })
+
+    it('[合成] 同一APFS容器之可用量大於總量時, 已用量為0', async function() {
+        let r = await run('darwin', [
+            '/dev/disk1s1     100      -5       105       -    /',
+            '/dev/disk1s2     100      -5       105       -    /System/Volumes/Data',
+        ])
+        check(r, 2, 100, 105, 0)
+    })
+
     it('[合成] bind mount(掛載點含空白)只計一次且已用量照df; overlay、tmpfs、NFS、未命名之FUSE逐列計入', async function() {
         //來源之寫法: 裝置為'/dev/…', overlay與tmpfs為檔案系統類型名, NFS為'主機:路徑', 未給名稱之FUSE為'/dev/fuse'
         let r = await run('linux', [

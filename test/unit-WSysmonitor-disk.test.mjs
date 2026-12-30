@@ -3,6 +3,7 @@ import fs from 'fs'
 import cp from 'child_process'
 import { syncBuiltinESMExports } from 'module'
 import wsm from '../src/WSysmonitor.mjs'
+import wsmFresh from '../src/WSysmonitor.mjs?fresh=1' //另一份模組實例, 其上次記錄之訊息為初值
 
 
 //以替換getDisksInfo於呼叫時才讀取之底層依賴, 驅動真實WSysmonitor與getDisksInfo走成功、失敗、無磁碟與逾時路徑:
@@ -30,7 +31,7 @@ describe('WSysmonitor: 磁碟查詢之失敗、無磁碟與逾時設定', functi
         Object.defineProperty(process, 'platform', { ...platformDesc, value: p })
     }
 
-    function setDisk(mode) { //'ok'、'fail'、'empty'、'slow'(查詢需100ms)、'hangZ'(Windows之Z:永不回應)
+    function setDisk(mode) { //'ok'、'fail'、'empty'、'blank'(失敗而錯誤訊息為空字串, 只用於非Windows)、'slow'(查詢需100ms)、'hangZ'(Windows之Z:永不回應)
         if (process.platform === 'win32') {
             if (mode === 'fail') {
                 fs.promises.statfs = null //statfs不可用, getDisksInfo reject
@@ -72,13 +73,13 @@ describe('WSysmonitor: 磁碟查詢之失敗、無磁碟與逾時設定', functi
                     cb(e, '', '')
                     return
                 }
-                cb(null, dfOut, '')
+                cb(mode === 'blank' ? new Error('') : null, dfOut, '')
             })
         }
         syncBuiltinESMExports()
     }
 
-    async function run(mode, opt = {}) {
+    async function run(mode, opt = {}, fn = wsm) {
         setDisk(mode)
         let n = 0
         let log = console.log
@@ -90,7 +91,7 @@ describe('WSysmonitor: 磁碟查詢之失敗、無磁碟與逾時設定', functi
             log(...a)
         }
         try {
-            return { d: await wsm({ timeCpuUsage: 10, ...opt }), n }
+            return { d: await fn({ timeCpuUsage: 10, ...opt }), n }
         }
         finally {
             console.log = log
@@ -129,6 +130,16 @@ describe('WSysmonitor: 磁碟查詢之失敗、無磁碟與逾時設定', functi
         assert.strict.equal(n, 1)
         n += (await run('ok')).n
         n += (await run('fail')).n
+        assert.strict.equal(n, 2)
+    })
+
+    it('錯誤訊息為空字串者同樣記錄一次: 首次呼叫即失敗, 與成功後再失敗', async function() {
+        setPlatform('linux')
+        let n = 0
+        for (let mode of ['blank', 'blank', 'ok', 'blank', 'blank']) {
+            n += (await run(mode, {}, wsmFresh)).n
+            assert.strict.equal(n, mode === 'ok' || n === 1 ? 1 : 2)
+        }
         assert.strict.equal(n, 2)
     })
 

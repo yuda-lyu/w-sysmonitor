@@ -28,7 +28,7 @@
 - **例外**:`getDisksInfo` 之 `statfs` 給 `null` 者保留為不可用,供測試模擬舊版 Node.js.
 - **盤點**:`grep -nE "getOptReader\(|get\(opt" src/*.mjs`,應得 3 列,皆為 `getOptReader(`;出現 `get(opt` 即違反.
 - **新增選項時**:同時加入該函數之 `keys` 與 `test/unit-opt.test.mjs`〈各鍵…只讀一次〉之清單.
-- **測試**:`test/unit-opt.test.mjs`〈呼叫後改動opt…〉〈各鍵…〉〈opt為null、陣列…〉〈debug為true…〉、`test/unit-getDiskIo.test.mjs`〈呼叫後改動opt…〉.
+- **測試**:`test/unit-opt.test.mjs`〈呼叫後改動opt…〉〈各鍵…〉〈opt為null、陣列…〉〈debug為true…〉、`test/unit-getDiskIo.test.mjs`〈呼叫後改動opt…〉〈各鍵…〉.讀取次序須於呼叫當下、尚未 `await` 時即核對,等待後才核對者分辨不出是否於第一個 `await` 之前讀畢.
 
 ## R-DISK-1 磁碟加總以實體為單位
 
@@ -36,7 +36,7 @@
 
 | 來源(`display`) | 判定 |
 |---|---|
-| macOS 卷宗 `/dev/diskNsM`、開機快照 `/dev/diskNsMsK`、本機快照 `<名稱>@/dev/diskNsM` | 碟號、總量、可用量皆同者為同一 APFS 容器;兩列以上時已用量為總量減可用量,只有一列時照 `df` |
+| macOS 卷宗 `/dev/diskNsM`、開機快照 `/dev/diskNsMsK`、本機快照 `<名稱>@/dev/diskNsM` | 碟號、總量、可用量皆同者為同一 APFS 容器;兩列以上時已用量為總量減可用量(不小於 0),只有一列時照 `df`.裝置名須整個相符:編號之後另有文字、多於兩段編號、`@` 之前無快照名者不是卷宗,依下列各列判定 |
 | 其他 `/dev/…` | 名稱相同者為同一裝置;各列容量不同(如目錄配額)時取總量最大者,總量相同時已用量取最大、可用量取最小 |
 | `/dev/fuse` | 逐列計入.它是未命名之 FUSE 掛載共用之來源名,不代表同一磁碟 |
 | 其他(`tmpfs`、`overlay`、網路磁碟、ZFS、空字串) | 逐列計入 |
@@ -48,13 +48,13 @@
 
 ## R-EXEC-1 外部程式之時限
 
-- **規則**:執行外部程式一律給 `timeout` 與 `killSignal: 'SIGKILL'`,另以計時器於期限拒絕,不倚賴子行程之回呼(子行程可能結束不了).逾時之錯誤訊息固定(`PowerShell timeout`、`df timeout`),完成後清除計時器.
+- **規則**:執行外部程式一律給 `timeout` 與 `killSignal: 'SIGKILL'`,另以計時器於期限拒絕,不倚賴子行程之回呼(子行程可能結束不了).逾時之錯誤訊息固定(`PowerShell timeout`、`df timeout`).計時器於 `Promise.race([結果, 逾時]).finally(…)` 清除,不在回呼內清除:回呼可能先於計時器建立(同步回呼).
 - **盤點**:`grep -nE "execFile(Fn)?\($|execFileFn\('" src/*.mjs` 與 `grep -nE "killSignal" src/*.mjs`,各應得 2 列且逐一對應;另以 `grep -nE "spawn|exec\(|execSync|fork\(" src/*.mjs` 確認沒有以他法起子行程者(應得 0 列).
 
 | 站點 | 程式 | 時限 | 狀態 |
 |---|---|---|---|
 | `src/getDisksInfo.mjs` 之 `runDf` | `df` | `opt.timeout`,預設 10000 | 已套(計時器在 `waitInFlight`) |
-| `src/getDiskIo.mjs` 之 `runPowerShell` | `powershell.exe` | `opt.timeout`,預設 10000 | 已套 |
+| `src/getDiskIo.mjs` 之 `runPowerShell` | `powershell.exe` | `opt.timeout`,預設 10000 | 已套(計時器在同函數) |
 
 - **刻意不套**:`node-os-utils` 於 macOS 取記憶體時所起之外部指令由該套件執行,本套件無從給時限.
 - **刻意不做**:`getDiskIo` 同時呼叫多次時各自執行,不共用結果.
@@ -65,4 +65,5 @@
 - 掛載點名稱含換行者只取得換行前之部分,結尾之 CR 會略去:`df` 之輸出以換行分列,無從還原.
 - 非 UTF-8 之裝置名與掛載點顯示為 `U+FFFD`.
 - Windows 以 `subst` 或網路磁碟對應使同一磁碟出現於多個代號者,加總重複計入.
+- macOS 同一碟號之非 APFS 分割區,總量與可用量皆相同者視為同一容器而只計一次:`df` 不列檔案系統種類,無從分辨.
 - `getDisksInfo` 之 `statfs` 只用於 Windows、`execFile` 只用於其他平台;測試須連同 `platform` 一起給(寫於 JSDoc).

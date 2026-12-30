@@ -283,7 +283,7 @@ describe('opt之讀取', function() {
             assert.deepEqual(dfTimeouts, ['injected'])
         })
 
-        it('各鍵依序只讀一次, debug最後', async function() {
+        it('各鍵於呼叫當下依序只讀一次, debug最後', async function() {
             let reads = []
             let vs = { platform: 'win32', timeout: 10, timeoutDrive: 1000, statfs: createStatfs(), execFile: () => {} }
             let opt = {}
@@ -296,8 +296,11 @@ describe('opt之讀取', function() {
                     },
                 })
             }
-            await getDisksInfo(opt)
-            assert.deepEqual(reads, ['platform', 'timeout', 'timeoutDrive', 'statfs', 'execFile', 'debug'])
+            let pm = getDisksInfo(opt)
+            let want = ['platform', 'timeout', 'timeoutDrive', 'statfs', 'execFile', 'debug']
+            assert.deepEqual(reads, want) //尚未等待即已讀畢
+            await pm
+            assert.deepEqual(reads, want)
         })
 
         it('debug為true時提示改用預設之鍵', async function() {

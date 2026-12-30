@@ -169,7 +169,7 @@ console.log('disk', (r.disksInfo || []).map((v) => `${v.name} ${v.usedPercentage
 `disksInfo` 逐掛載點列出(Windows 為磁碟代號),`diskCount` 為其列數.`diskTotal`、`diskFree`、`diskUsed`、`diskUsedPercentage` 以實體為單位加總:
 
 - 同一裝置(`/dev/…`)掛載多處或 bind mount 者只計一次.
-- macOS 同一 APFS 容器之各卷宗(碟號、總量、可用量皆相同)只計一次,已用量以總量減可用量計.
+- macOS 同一 APFS 容器之各卷宗(碟號、總量、可用量皆相同)只計一次;兩列以上時已用量以總量減可用量計(不小於 0),只有一列時照 `df`.
 - 其他來源(`tmpfs`、`overlay`、網路磁碟、ZFS 等)與 Windows 各磁碟代號無從判定是否為同一實體,逐列計入.
 
 須以其他方式加總者,自行由 `disksInfo` 計算.查詢失敗時 `disksInfo` 為空字串,各加總為 0.
@@ -179,10 +179,19 @@ console.log('disk', (r.disksInfo || []).map((v) => `${v.name} ${v.usedPercentage
 - 非 `/dev/` 之來源(如 NFS、`overlay`、ZFS 同一儲存池之各資料集)掛載多處者,加總重複計入.
 - 同一裝置以不同名稱掛載者視為不同裝置;同一裝置各列之容量不同(如目錄配額)者,以總量最大之列計.
 - macOS 同容器之卷宗於查詢當下所列之可用量不同者,分別計入.
+- macOS 同一碟號之非 APFS 分割區,總量與可用量皆相同者視為同一容器而只計一次;`df` 不列檔案系統種類,無從分辨.
 - 掛載點名稱含換行者只取得換行前之部分,結尾之 CR 會略去.
 - 裝置名與掛載點以 UTF-8 解讀,非 UTF-8 之位元組顯示為 `U+FFFD`.
 
 ## Breaking changes
+
+### 晚於 1.0.39
+
+| 改前 | 改後 | 使用端須做之事 |
+| --- | --- | --- |
+| macOS 卷宗之裝置名(`/dev/diskNsM`、`/dev/diskNsMsK`)之後另有文字者,與同碟號、同容量之卷宗合併計入 | 不視為卷宗,各自計入 | 無 |
+| 同一 APFS 容器有兩列以上而可用量大於總量時,`diskUsed`、`diskUsedPercentage` 為負數 | 為 0 | 無 |
+| 磁碟查詢之錯誤訊息為空字串時不記錄 | 比照其他訊息記錄一次 | 無 |
 
 ### 晚於 1.0.38
 

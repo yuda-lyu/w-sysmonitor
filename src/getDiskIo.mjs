@@ -3,14 +3,12 @@ import getOptReader from 'wsemi/src/getOptReader.mjs'
 
 
 function runPowerShell(psScript, timeout) {
-    return new Promise((resolve, reject) => {
-        let t = null
+    let pm = new Promise((resolve, reject) => {
         execFile(
             'powershell.exe',
             ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
             { windowsHide: true, maxBuffer: 10 * 1024 * 1024, timeout, killSignal: 'SIGKILL' }, // 逾時由 execFile 結束子行程
             (err, stdout, stderr) => {
-                clearTimeout(t)
                 // powershell 有時 stderr 會有雜訊，先保留給上層判斷
                 if (err) {
                     if (err.killed) {
@@ -21,11 +19,21 @@ function runPowerShell(psScript, timeout) {
                 resolve({ stdout, stderr })
             }
         )
-        // 子行程結束不了時 execFile 不回呼，故另計時拒絕，不使呼叫端一直等待
+    })
+
+    // 子行程結束不了時 execFile 不回呼，故另計時拒絕，不使呼叫端一直等待
+    let t = null
+    let pmTimeout = new Promise((resolve, reject) => {
         t = setTimeout(() => {
             reject(new Error('PowerShell timeout'))
         }, timeout)
     })
+
+    // 計時器於任一方完成後清除，回呼先於計時器建立(同步回呼)者亦同
+    return Promise.race([pm, pmTimeout])
+        .finally(() => {
+            clearTimeout(t)
+        })
 }
 
 function bpsToMBps(bps) {

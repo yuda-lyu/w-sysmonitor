@@ -53,6 +53,17 @@ describe('getDiskIo', function() {
         assert.ok(countTimers() <= n0, `timers ${n0} -> ${countTimers()}`)
     })
 
+    it('execFile同步呼叫回呼時, 成功與失敗皆不殘留計時器', async function() {
+        await Promise.resolve() //同上
+        let n0 = countTimers()
+        stub((cmd, args, options, cb) => cb(null, out, ''))
+        assert.equal((await getDiskIo()).physical.length, 1)
+        assert.ok(countTimers() <= n0, `timers ${n0} -> ${countTimers()}`)
+        stub((cmd, args, options, cb) => cb(new Error('denied'), '', ''))
+        await assert.rejects(getDiskIo(), (e) => e.message === 'denied')
+        assert.ok(countTimers() <= n0, `timers ${n0} -> ${countTimers()}`)
+    })
+
     it('timeout: 未給為10000, 整數與數字字串轉為數值採用, 其餘為10000; 逾時以SIGKILL結束子行程', async function() {
         stub((cmd, args, options, cb) => setImmediate(() => cb(null, out, '')))
         await getDiskIo()
@@ -106,11 +117,20 @@ describe('getDiskIo', function() {
         await assert.rejects(getDiskIo(), (e) => e.message === 'denied')
     })
 
-    it('呼叫後改動opt不影響本次呼叫; debug為true時提示改用預設', async function() {
+    it('呼叫後改動opt不影響本次呼叫', async function() {
+        stub((cmd, args, options, cb) => setImmediate(() => cb(null, out, '')))
+        let opt = { timeout: 1234 }
+        let pm = getDiskIo(opt)
+        opt.timeout = 4321
+        await pm
+        assert.deepEqual(calls.map((v) => v.options.timeout), [1234])
+    })
+
+    it('各鍵於呼叫當下依序只讀一次, debug最後; debug為true時提示改用預設', async function() {
         stub((cmd, args, options, cb) => setImmediate(() => cb(null, out, '')))
         let reads = []
         let msgs = []
-        await getDiskIo({
+        let pm = getDiskIo({
             get debug() {
                 reads.push('debug')
                 return true
@@ -121,6 +141,8 @@ describe('getDiskIo', function() {
             },
             funLog: (msg) => msgs.push(msg),
         })
+        assert.deepEqual(reads, ['timeout', 'debug']) //尚未等待即已讀畢
+        await pm
         assert.deepEqual(reads, ['timeout', 'debug'])
         assert.deepEqual(msgs, ['[w-sysmonitor getDiskIo] invalid opt.timeout: must be an integer from 1 to 2147483647, using default 10000'])
     })

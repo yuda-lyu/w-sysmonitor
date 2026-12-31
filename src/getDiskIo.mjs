@@ -40,9 +40,35 @@ function bpsToMBps(bps) {
     return Math.round((Number(bps || 0) / 1024 / 1024) * 100) / 100
 }
 
-// 取得各磁碟之讀寫速率(僅 Windows)，經 PowerShell 之 Get-Counter 取樣約 1 秒
-// opt.timeout: 執行 PowerShell 之逾時毫秒，須為 1 至 2147483647 之整數(數字字串亦可)，非預期之輸入視為未給，預設 10000；逾時即結束子行程並以 'PowerShell timeout' 拒絕
-// opt.debug 為 true 時，非預期之輸入另以 opt.funLog(未給則 console.warn)提示
+/**
+ * 取得各磁碟之讀寫速率，只支援Windows，經PowerShell之Get-Counter取樣約1秒
+ *
+ * 其他平台沒有powershell.exe，以訊息'spawn powershell.exe ENOENT'拒絕。
+ * 每次呼叫各執行一個PowerShell，同時呼叫不共用結果。
+ *
+ * @param {Object} [opt={}] 輸入設定物件，預設{}
+ * @param {Integer} [opt.timeout=10000] 輸入執行PowerShell之逾時時間數字，單位ms，逾時即結束子行程並以訊息'PowerShell timeout'拒絕，須為1至2147483647之整數(數字字串亦可)，非預期之輸入(含超過上限者)視為未給而用預設，預設10000
+ * @param {Boolean} [opt.debug=false] 輸入是否於opt出現非預期之輸入時輸出警告布林值，須恰為true才生效，同一鍵每個行程只警告一次，預設false
+ * @param {Function} [opt.funLog=null] 輸入警告輸出函數，格式為(msg, { fn, reason, key })=>{}，未給或非函數則用console.warn，預設null
+ * @returns {Promise} 回傳Promise，resolve回傳物件，含physical(各實體磁碟)與logical(各磁碟代號)兩陣列，各物件含disk(計數器之執行個體名稱，'_total'為全部合計)、readBps與writeBps(每秒讀取與寫入之byte)、readMBps與writeMBps(每秒MB，1024^2 byte，兩位小數)，reject回傳錯誤訊息
+ * @example
+ *
+ * import wsm from 'w-sysmonitor'
+ *
+ * let r = await wsm.getDiskIo()
+ * console.log(r)
+ * // => {
+ * //   physical: [
+ * //     { disk: '0 c:', readBps: 1048576, writeBps: 1572864, readMBps: 1, writeMBps: 1.5 },
+ * //     { disk: '_total', readBps: 1048576, writeBps: 1572864, readMBps: 1, writeMBps: 1.5 }
+ * //   ],
+ * //   logical: [
+ * //     { disk: 'c:', readBps: 1048576, writeBps: 1572864, readMBps: 1, writeMBps: 1.5 },
+ * //     { disk: '_total', readBps: 1048576, writeBps: 1572864, readMBps: 1, writeMBps: 1.5 }
+ * //   ]
+ * // }
+ *
+ */
 async function getDiskIo(opt = {}) {
 
     let rd = getOptReader('w-sysmonitor getDiskIo', opt, { keys: ['timeout'] })

@@ -52,7 +52,7 @@ describe('WSysmonitor: 磁碟查詢之失敗、無磁碟與逾時設定', functi
         }
         cp.execFile = (...a) => {
             if (a[0] !== 'df') {
-                return realExecFile(...a) //只攔df, 其餘(如node-os-utils於macOS經cp.exec呼叫vm_stat、sysctl)交回真實execFile
+                return realExecFile(...a) //只攔df, 其餘(如macOS之vm_stat、sysctl)交回真實execFile
             }
             let [, , opt, cb] = a
             dfTimeouts.push(opt.timeout)

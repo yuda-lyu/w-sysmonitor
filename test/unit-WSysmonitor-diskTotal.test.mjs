@@ -2,7 +2,6 @@ import assert from 'assert/strict'
 import fs from 'fs'
 import cp from 'child_process'
 import { syncBuiltinESMExports } from 'module'
-import osu from 'node-os-utils'
 import wsm from '../src/WSysmonitor.mjs'
 
 
@@ -20,7 +19,6 @@ let gb = (n) => n * 1024 / 1024 ** 3 //KB -> GB
 describe('WSysmonitor: 磁碟加總以實體為單位', function() {
 
     let platformDesc = Object.getOwnPropertyDescriptor(process, 'platform')
-    let realUsage = osu.cpu.usage
     let realExecFile = cp.execFile
     let realStatfs = fs.promises.statfs
 
@@ -28,13 +26,14 @@ describe('WSysmonitor: 磁碟加總以實體為單位', function() {
         Object.defineProperty(process, 'platform', { ...platformDesc, value: platform })
         cp.execFile = (...a) => {
             if (a[0] !== 'df') {
-                return realExecFile(...a)
+                setImmediate(() => a[3](new Error('denied'), '', '')) //macOS之vm_stat、sysctl, 與本檔所驗者無關
+                return
             }
             let head = 'Filesystem           1024-blocks    Used Available Capacity Mounted on'
             setImmediate(() => a[3](null, [head, ...rows].join('\n') + '\n', ''))
         }
         syncBuiltinESMExports()
-        return wsm()
+        return wsm({ timeCpuUsage: 1 })
     }
 
     //total、free、used單位為KB
@@ -48,13 +47,8 @@ describe('WSysmonitor: 磁碟加總以實體為單位', function() {
         near(r.diskUsedPercentage, used / total * 100, 'diskUsedPercentage')
     }
 
-    beforeEach(function() {
-        osu.cpu.usage = async () => 1
-    })
-
     afterEach(function() {
         Object.defineProperty(process, 'platform', platformDesc)
-        osu.cpu.usage = realUsage
         cp.execFile = realExecFile
         syncBuiltinESMExports()
         fs.promises.statfs = realStatfs

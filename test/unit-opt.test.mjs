@@ -2,15 +2,14 @@ import assert from 'assert/strict'
 import fs from 'fs'
 import cp from 'child_process'
 import { syncBuiltinESMExports } from 'module'
-import osu from 'node-os-utils'
-import wsm from '../src/WSysmonitor.mjs'
+import WSysmonitor from '../src/WSysmonitor.mjs'
 import getDisksInfo from '../src/getDisksInfo.mjs'
 
 
 //opt之讀取(規則帳本R-OPT-1、R-OPT-2):
 //  毫秒類選項須為1至2147483647之整數(數字字串亦可), 其餘(含超過上限者)視為未給而用預設, opt.debug為true時提示
 //  全部鍵於第一個await之前讀畢, 呼叫後改動opt不影響本次呼叫
-//以替身取代node-os-utils之cpu.usage、child_process.execFile(只攔df)與fs.promises.statfs, 不啟動外部程式
+//以替身取代全域setTimeout(只於WSysmonitor呼叫當下)、child_process.execFile(只攔df)與fs.promises.statfs, 不啟動外部程式
 
 
 //不屬於1至2147483647之整數者
@@ -25,15 +24,29 @@ function label(k, v) {
 describe('opt之讀取', function() {
 
     let platformDesc = Object.getOwnPropertyDescriptor(process, 'platform')
-    let realUsage = osu.cpu.usage
     let realExecFile = cp.execFile
     let realStatfs = fs.promises.statfs
     let realWarn = console.warn
 
     let stat = { type: 0, bsize: 4096, blocks: 1000, bfree: 600, bavail: 600 }
     let dfOut = 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 1000 400 600 40% /\n'
-    let cpuTimes = [] //傳入cpu.usage之取樣時間
+    let cpuTimes = [] //CPU使用率之取樣時間
     let dfTimeouts = [] //傳入df之逾時
+
+    //wsm, 呼叫WSysmonitor並記錄CPU使用率之取樣時間, 該等待改為立即到期; 取樣於呼叫當下即開始, 為該同步區段內唯一之計時器
+    function wsm(...args) {
+        let real = globalThis.setTimeout
+        globalThis.setTimeout = (fn, ms) => {
+            cpuTimes.push(ms)
+            return real(fn, 0)
+        }
+        try {
+            return WSysmonitor(...args)
+        }
+        finally {
+            globalThis.setTimeout = real
+        }
+    }
 
     function enoent() {
         return Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
@@ -63,10 +76,6 @@ describe('opt之讀取', function() {
     beforeEach(function() {
         cpuTimes = []
         dfTimeouts = []
-        osu.cpu.usage = async (t) => {
-            cpuTimes.push(t)
-            return 1
-        }
         cp.execFile = (...a) => {
             if (a[0] !== 'df') {
                 return realExecFile(...a)
@@ -80,7 +89,6 @@ describe('opt之讀取', function() {
 
     afterEach(function() {
         Object.defineProperty(process, 'platform', platformDesc)
-        osu.cpu.usage = realUsage
         cp.execFile = realExecFile
         syncBuiltinESMExports()
         fs.promises.statfs = realStatfs

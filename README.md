@@ -15,6 +15,7 @@ A system monitor in nodejs.
 - 適用:伺服器健康檢查或管理頁面顯示 CPU、記憶體、磁碟與作業系統資訊(呼叫當下之快照)
 - 適用:大量作業前檢查磁碟剩餘空間
 - 適用:於沒有 `wmic` 之 Windows 查詢磁碟容量
+- 適用:啟動工作前詢問整機 CPU 使用率與記憶體,或於一段工作期間定時取樣兩者
 - 不適用:依程序名稱查詢個別程序,請用 `w-process-status`(僅 Windows)
 - 不適用:排程任務之狀態紀錄、逾時判定與告警,請用 `w-sysstate`
 - 不適用:常駐監控、歷史趨勢或網路流量統計
@@ -25,7 +26,11 @@ A system monitor in nodejs.
 | 名稱 | 參數 | 說明 |
 | --- | --- | --- |
 | WSysmonitor | [opt], [opt.timeCpuUsage], [opt.timeoutDisk], [opt.timeoutDiskDrive], [opt.debug], [opt.funLog] | 系統資訊監控 |
+| createCpuSampler | [opt], [opt.windowMs], [opt.reuseMinGapMs], [opt.reuseMaxAgeMs], [opt.cpus], [opt.sleep], [opt.now], [opt.debug], [opt.funLog] | 建立整機CPU使用率之取樣器，供不定時詢問目前使用率者使用，各次詢問依距上次取樣之間隔決定重用、取差或重新取窗 |
+| getDiskIo | [opt], [opt.timeout], [opt.debug], [opt.funLog] | 取得各磁碟之讀寫速率，只支援Windows，經PowerShell之Get-Counter取樣約1秒 |
 | getDisksInfo | [opt], [opt.timeout], [opt.timeoutDrive], [opt.platform], [opt.statfs], [opt.execFile], [opt.debug], [opt.funLog] | 取得各磁碟容量資訊，Windows以fs.statfs逐一查詢A:至Z:磁碟代號(需Node.js>=18.15.0)，其他平台以df -kP取得，皆不依賴wmic |
+| getMemUsage | [opt], [opt.timeout], [opt.platform], [opt.execFile], [opt.debug], [opt.funLog] | 取得整機記憶體之總量、可用量、已用量與使用率 |
+| startSysSampler | [opt], [opt.interval], [opt.onSample], [opt.keep], [opt.onTrace], [opt.debug], [opt.funLog] | 開始定時取樣整機之CPU使用率與記憶體用量，直至呼叫stop |
 
 <!-- wpt:api:end -->
 
@@ -174,7 +179,52 @@ console.log('disk', (r.disksInfo || []).map((v) => `${v.name} ${v.usedPercentage
 
 須以其他方式加總者,自行由 `disksInfo` 計算.查詢失敗時 `disksInfo` 為空字串,各加總為 0.
 
+### 其他函數
+下列函數掛於主函數之屬性.容量一律為 byte,比例一律為 0 至 1.
+
+| 函數 | 用途 | 結果 |
+| --- | --- | --- |
+| `wsm.createCpuSampler(opt)` | 不定時詢問整機 CPU 使用率 | 取樣器,`await sample()` 得 0 至 1,無從計算時為 `null` |
+| `wsm.getMemUsage(opt)` | 查詢整機記憶體 | Promise,`{ total, free, used, usedRatio }` |
+| `wsm.startSysSampler(opt)` | 於一段期間定時取樣整機 CPU 與記憶體 | 取樣器,`stop()` 得 `[{ t, cpuRatio, memUsed, memTotal }, …]` |
+| `wsm.getDisksInfo(opt)` | 只查詢磁碟容量 | Promise,`[{ name, display, total, free, used }, …]` |
+| `wsm.getDiskIo(opt)` | 查詢各磁碟之讀寫速率,只支援 Windows | Promise,`{ physical, logical }`;其他平台以 `spawn powershell.exe ENOENT` 拒絕 |
+
+```alias
+import wsm from 'w-sysmonitor'
+
+//啟動工作前詢問整機使用率
+let cpu = wsm.createCpuSampler()
+let ratio = await cpu.sample() //首次等待1秒
+let mem = await wsm.getMemUsage()
+console.log('cpu', ratio, 'mem', mem.usedRatio)
+// => cpu 0.1234 mem 0.6537595573677108
+
+//工作期間每500毫秒取樣一次
+let sampler = wsm.startSysSampler({ interval: 500 })
+await new Promise((resolve) => setTimeout(resolve, 1800)) //執行工作
+let samples = sampler.stop()
+console.log(samples.length, samples[0])
+// => 3 { t: 1767160800500, cpuRatio: 0.25, memUsed: 11093159936, memTotal: 16968257536 }
+```
+
+`createCpuSampler` 依距上次取樣之間隔決定如何取值:
+
+| 間隔 | 結果 |
+| --- | --- |
+| 不足 `reuseMinGapMs`(預設 300 毫秒) | 重用上次之值 |
+| `reuseMinGapMs` 至 `reuseMaxAgeMs`(預設 10000 毫秒) | 自上次取樣起之平均,不等待 |
+| 首次、超過 `reuseMaxAgeMs`、系統時鐘倒退,或上次之值為 `null` | 等待 `windowMs`(預設 1000 毫秒),取該段時間之平均 |
+
+`startSysSampler` 之使用要點:
+
+- 每 `interval`(預設 1000)毫秒取一筆,第一筆於開始後一個間隔取得;`cpuRatio` 為自上一筆起之平均.前一筆未完成時該次略過.
+- 給 `onSample` 者每筆以 `(sample) => {}` 呼叫一次,其拋錯或拒絕不影響取樣.
+- 樣本預設全部留於記憶體供 `stop()` 回傳;長時間取樣者給 `onSample` 與 `keep: false`,此時 `stop()` 回傳空陣列.
+- 取樣期間行程不會自行結束,用畢須呼叫 `stop()`.
+
 ## 已知限制
+- CPU 與記憶體為整機之值.於容器內為主機之值,不反映容器之 CPU 與記憶體上限.
 - Windows 以 `subst` 或網路磁碟對應,使同一磁碟出現於多個代號者,加總重複計入.
 - 非 `/dev/` 之來源(如 NFS、`overlay`、ZFS 同一儲存池之各資料集)掛載多處者,加總重複計入.
 - 同一裝置以不同名稱掛載者視為不同裝置;同一裝置各列之容量不同(如目錄配額)者,以總量最大之列計.
@@ -184,6 +234,14 @@ console.log('disk', (r.disksInfo || []).map((v) => `${v.name} ${v.usedPercentage
 - 裝置名與掛載點以 UTF-8 解讀,非 UTF-8 之位元組顯示為 `U+FFFD`.
 
 ## Breaking changes
+
+### 晚於 1.0.40
+
+| 改前 | 改後 | 使用端須做之事 |
+| --- | --- | --- |
+| 取樣期間 CPU 累計時間未增加(如 `timeCpuUsage` 過短)或取不到核心時,`cpuUsedPercentage` 為 `NaN` | 為空字串,同其他取不到之欄位 | 以 `Number.isNaN` 判斷者改用 `typeof r.cpuUsedPercentage === 'number'`;直接比大小者先做此判斷,空字串會轉為 0 |
+| macOS 取記憶體所執行之 `vm_stat`、`sysctl` 沒有時限;`vm_stat` 執行失敗時 `memInfo` 為空字串而其他記憶體欄位為 0,輸出缺少所需欄位時各值為 `NaN` | 10 秒未完成、執行失敗或缺少所需欄位時,以 `os.freemem()` 為可用量 | 無;此時已用量含可回收之快取,較平常大 |
+| 相依套件含 `node-os-utils` | 移除 | 未自行安裝而直接匯入 `node-os-utils` 者,於自己之專案安裝 |
 
 ### 晚於 1.0.39
 

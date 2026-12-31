@@ -1,10 +1,15 @@
 import v8 from 'v8'
 import os from 'node:os'
 // import process from 'node:process'
-import osu from 'node-os-utils'
 import get from 'lodash-es/get.js'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
+import delay from 'wsemi/src/delay.mjs'
 import getDisksInfo from './getDisksInfo.mjs'
+import getDiskIo from './getDiskIo.mjs'
+import createCpuSampler from './createCpuSampler.mjs'
+import getMemUsage from './getMemUsage.mjs'
+import startSysSampler from './startSysSampler.mjs'
+import { getCpuTimes, getCpuPercentage } from './_cpuTimes.mjs'
 
 
 let cv = 1024 * 1024 * 1024 //byte -> g
@@ -62,9 +67,25 @@ function sumDisks(disks) {
 }
 
 
+//toMemInfo, 由總量與可用量(byte)得以MB(1024^2 byte)與百分比表示之記憶體資訊, 皆為兩位小數
+function toMemInfo(total, free) {
+    let round = (v) => parseFloat(v.toFixed(2))
+    let totalMemMb = round(total / 1024 / 1024)
+    let usedMemMb = round((total - free) / 1024 / 1024)
+    return {
+        totalMemMb,
+        usedMemMb,
+        freeMemMb: round(totalMemMb - usedMemMb),
+        usedMemPercentage: round(100 * ((total - free) / total)),
+        freeMemPercentage: round(100 * (free / total)),
+    }
+}
+
+
 /**
  * 系統資訊監控
  *
+ * CPU使用率為取樣時間內全部核心之平均，累計時間未增加而無從計算時為空字串；記憶體之取得方式與限制見getMemUsage。於容器內兩者皆為主機之值。
  * 磁碟資訊於Windows以fs.statfs取得(需Node.js>=18.15.0)，其他平台以df -kP取得，皆不依賴wmic，細節與限制見getDisksInfo。
  * disksInfo各磁碟之display於Windows為空字串，其他平台為檔案系統名稱；total、free、used單位為GB(1024^3 byte)。
  * disksInfo逐掛載點列出，diskCount為其列數；diskTotal、diskFree、diskUsed、diskUsedPercentage以實體為單位加總，同一裝置(/dev/…)重複掛載或bind mount者只計一次(各列容量不同時取總量最大者)，macOS同一APFS容器之各卷宗(碟號、總量、可用量皆相同)只計一次，兩列以上時已用量以總量減可用量計(不小於0)，只有一列時照df；來源非裝置路徑者(如tmpfs、overlay、網路磁碟、ZFS)與Windows各磁碟代號無從判定是否為同一實體，逐列計入。
@@ -192,61 +213,38 @@ async function WSysmonitor(opt = {}) {
 
     // let cpuUsage = process.cpuUsage()
 
-    //cpu
-    let cpu = ''
-    try {
-        cpu = osu.cpu
-    }
-    catch (err) {}
-
-    //cpuInfo
+    //cpuInfo, cpuCount, cpuModel, cpuUsedPercentage
     let cpuInfo = {
         totalIdle: '',
         totalTick: '',
         avgIdle: '',
         avgTotal: '',
     }
+    let cpuCount = ''
+    let cpuModel = ''
+    let cpuUsedPercentage = ''
     try {
-        cpuInfo = cpu.average()
+        let cpus = os.cpus()
+        cpuInfo = getCpuTimes(cpus)
+        cpuCount = cpus.length
+        cpuModel = get(cpus, [0, 'model'], '')
+        await delay(timeCpuUsage) //等待取樣ms, 故得要考慮呼叫頻率再設定
+        cpuUsedPercentage = getCpuPercentage(cpuInfo, getCpuTimes(os.cpus()))
     }
-    catch (err) {}
+    catch (err) {
+        console.log('catch cpu.usage', err)
+    }
     //   cpuInfo: {
     //     totalIdle: 619133495,
     //     totalTick: 725060735,
     //     avgIdle: 77391686.875,
     //     avgTotal: 90632591.875
     //   },
-
-    //cpuCount
-    let cpuCount = ''
-    try {
-        cpuCount = cpu.count()
-    }
-    catch (err) {}
     //   cpuCount: 8,
-
-    //cpuUsedPercentage
-    let cpuUsedPercentage = ''
-    await cpu.usage(timeCpuUsage) //interval是等待回應ms, 故得要考慮呼叫頻率再設定
-        .then((r) => {
-            cpuUsedPercentage = r
-        })
-        .catch((err) => {
-            console.log('catch cpu.usage', err)
-        })
     //   cpuUsedPercentage: 3.87,
-
-    // let cpuLoadavg = cpu.loadavg()
-    // let cpuLoadavgTime = cpu.loadavgTime(1)
-    // let cpuLoadavg = os.loadavg() //windows無效
-
-    //cpuModel
-    let cpuModel = ''
-    try {
-        cpuModel = cpu.model()
-    }
-    catch (err) {}
     //   cpuModel: 'Intel(R) Core(TM) i7-10510U CPU @ 1.80GHz',
+
+    // let cpuLoadavg = os.loadavg() //windows無效
 
     //disksInfo, diskCount, diskTotal, diskFree, diskUsed, diskUsedPercentage
     let disksInfo = ''
@@ -325,13 +323,6 @@ async function WSysmonitor(opt = {}) {
     //   diskUsed: 742.441291809082,
     //   diskUsedPercentage: 70.36030981053896,
 
-    //mem
-    let mem = ''
-    try {
-        mem = osu.mem
-    }
-    catch (err) {}
-
     //memInfo, memFree, memTotal, memUsed, memUsedPercentage
     let memInfo = ''
     let memFree = 0
@@ -339,18 +330,18 @@ async function WSysmonitor(opt = {}) {
     let memTotal = 0
     let memUsed = 0
     let memUsedPercentage = 0
-    await mem.info()
-        .then((r) => {
-            memInfo = r
-            memFree = r.freeMemMb / 1024 //mb -> g
-            memTotal = r.totalMemMb / 1024 //mb -> g
-            memUsed = r.usedMemMb / 1024 //mb -> g
-            // memFreePercentage = r.freeMemPercentage
-            memUsedPercentage = r.usedMemPercentage
-        })
-        .catch((err) => {
-            console.log('catch mem.info', err)
-        })
+    try {
+        let { total, free } = await getMemUsage()
+        memInfo = toMemInfo(total, free)
+        memFree = memInfo.freeMemMb / 1024 //mb -> g
+        memTotal = memInfo.totalMemMb / 1024 //mb -> g
+        memUsed = memInfo.usedMemMb / 1024 //mb -> g
+        // memFreePercentage = memInfo.freeMemPercentage
+        memUsedPercentage = memInfo.usedMemPercentage
+    }
+    catch (err) {
+        console.log('catch mem.info', err)
+    }
     //   memInfo: {
     //     totalMemMb: 16182.2,
     //     usedMemMb: 10579.27,
@@ -426,17 +417,6 @@ async function WSysmonitor(opt = {}) {
     //     'Wi-Fi': [ [Object], [Object] ],
     //   },
 
-    // let os = osu.os
-
-    // let osOos = ''
-    // await os.oos()
-    //     .then((r) => {
-    //         osOos = r
-    //     })
-    //     .catch((err) => {
-    //         console.log('catch os.oos', err)
-    //     })
-
     //osPlatform, osUptime, osHostname, osType, osArch, osMachine
     let osPlatform = ''
     try {
@@ -448,7 +428,6 @@ async function WSysmonitor(opt = {}) {
         osUptime = os.uptime()
     }
     catch (err) {}
-    // let osIp = os.ip()
     let osHostname = ''
     try {
         osHostname = os.hostname()
@@ -476,36 +455,6 @@ async function WSysmonitor(opt = {}) {
     //   osArch: 'x64',
     //   osMachine: 'x86_64',
 
-    // let drive = osu.drive
-
-    // let driveInfo = ''
-    // await drive.info()
-    //     .then((r) => {
-    //         driveInfo = r
-    //     })
-    //     .catch((err) => {
-    //         console.log('catch drive.info', err)
-    //     })
-
-    // let netstat = osu.netstat
-
-    // let netstatStats = ''
-    // await netstat.stats()
-    //     .then((r) => {
-    //         netstatStats = r
-    //     })
-    //     .catch((err) => {
-    //         console.log('catch netstat.stats', err)
-    //     })
-    // let netstatInOut = ''
-    // await netstat.inOut()
-    //     .then((r) => {
-    //         netstatInOut = r
-    //     })
-    //     .catch((err) => {
-    //         console.log('catch netstat.inOut', err)
-    //     })
-
     //userInfo
     let userInfo = {
         uid: '',
@@ -526,17 +475,6 @@ async function WSysmonitor(opt = {}) {
     //     shell: null
     //   }
 
-    // let osCmd = osu.osCmd
-
-    // let userName = ''
-    // await osCmd.whoami()
-    //     .then((r) => {
-    //         userName = r
-    //     })
-    //     .catch((err) => {
-    //         console.log('catch osCmd.whoami', err)
-    //     })
-
     //rr
     let rr = {
         cpuInfo,
@@ -545,9 +483,6 @@ async function WSysmonitor(opt = {}) {
         // cpuLoadavg,
         cpuUsedPercentage,
         cpuModel,
-        // cpuLoadavg,
-        // cpuLoadavgTime,
-        // driveInfo,
         disksInfo,
         diskCount,
         diskTotal,
@@ -566,22 +501,25 @@ async function WSysmonitor(opt = {}) {
         heapUsed,
         heapUsedPercentage,
         netsInfo,
-        // netstatStats,
-        // netstatInOut,
-        // osOos,
         osPlatform,
         osUptime,
-        // osIp,
         osHostname,
         osType,
         osArch,
         osMachine,
         userInfo,
-        // userName,
     }
 
     return rr
 }
+
+
+//公開函數, 掛於主函數之屬性使由主入口匯入者亦可取用
+WSysmonitor.getDisksInfo = getDisksInfo
+WSysmonitor.getDiskIo = getDiskIo
+WSysmonitor.createCpuSampler = createCpuSampler
+WSysmonitor.getMemUsage = getMemUsage
+WSysmonitor.startSysSampler = startSysSampler
 
 
 export default WSysmonitor

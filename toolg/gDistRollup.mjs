@@ -11,11 +11,5 @@ rollupFiles({
     fdSrc,
     fdTar,
     nameDistType: 'kebabCase',
-    globals: {
-        'node-os-utils': 'node-os-utils',
-    },
-    external: [
-        'node-os-utils',
-    ],
 })
 

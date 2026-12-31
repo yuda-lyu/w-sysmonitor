@@ -269,9 +269,9 @@ async function getDisksByDf(execFileFn, timeout) {
  * @returns {Promise} 回傳Promise，resolve回傳磁碟資訊物件陣列，各物件含name(Windows為磁碟代號如'C:'，其他平台為掛載點)、display(Windows為空字串，其他平台為df之檔案系統名稱)、total、free、used(單位皆為byte)，reject回傳錯誤訊息
  * @example
  *
- * import getDisksInfo from './src/getDisksInfo.mjs'
+ * import wsm from 'w-sysmonitor'
  *
- * let r = await getDisksInfo()
+ * let r = await wsm.getDisksInfo()
  * console.log(r)
  * // => [
  * //   {
